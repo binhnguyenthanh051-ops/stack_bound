@@ -4,4 +4,4 @@
 ../src/tasks.c:29:31:verify	24	static
 ../src/tasks.c:36:6:task_a	16	static
 ../src/tasks.c:45:6:task_b	8	static
-../src/tasks.c:68:6:Reset_Handler	8	static
+../src/tasks.c:69:6:keep_linked	8	static

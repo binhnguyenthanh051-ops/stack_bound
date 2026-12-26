@@ -1,0 +1,26 @@
+graph: { title: "../src/isr.c"
+node: { title: "../src/isr.c:can_copy" label: "can_copy\n../src/isr.c:42:39\n160 bytes (static)" }
+node: { title: "NMI_Handler" label: "NMI_Handler\n../src/isr.c:44:6\n8 bytes (static)" }
+node: { title: "HardFault_Handler" label: "HardFault_Handler\n../src/isr.c:45:6\n0 bytes (static)" }
+node: { title: "SVC_Handler" label: "SVC_Handler\n../src/isr.c:46:6\n16 bytes (static)" }
+node: { title: "PendSV_Handler" label: "PendSV_Handler\n../src/isr.c:47:6\n48 bytes (static)" }
+node: { title: "SysTick_Handler" label: "SysTick_Handler\n../src/isr.c:48:6\n24 bytes (static)" }
+node: { title: "Default_Handler" label: "Default_Handler\n../src/isr.c:49:6\n0 bytes (static)" }
+node: { title: "can_irq" label: "can_irq\n../src/isr.c:50:6\n40 bytes (static)" }
+edge: { sourcename: "can_irq" targetname: "../src/isr.c:can_copy" label: "../src/isr.c:50:41" }
+node: { title: "timer_irq" label: "timer_irq\n../src/isr.c:51:6\n96 bytes (static)" }
+node: { title: "uart_irq" label: "uart_irq\n../src/isr.c:52:6\n64 bytes (static)" }
+node: { title: "can_rx_isr" label: "can_rx_isr\n../src/isr.c:53:6\n80 bytes (static)" }
+node: { title: "../src/isr.c:clock_init" label: "clock_init\n../src/isr.c:78:39\n120 bytes (static)" }
+node: { title: "../src/isr.c:isr_register" label: "isr_register\n../src/isr.c:80:39\n0 bytes (static)" }
+node: { title: "../src/isr.c:start_scheduler" label: "start_scheduler\n../src/isr.c:85:49\n0 bytes (static)" }
+node: { title: "inline_asm_caller" label: "inline_asm_caller\n../src/isr.c:108:6\n0 bytes (static)" }
+node: { title: "../src/isr.c:board_hook" label: "board_hook\n../src/isr.c:115:28\n0 bytes (static)" }
+node: { title: "main" label: "main\n../src/isr.c:90:5\n8 bytes (static)" }
+edge: { sourcename: "main" targetname: "../src/isr.c:clock_init" label: "../src/isr.c:92:5" }
+edge: { sourcename: "main" targetname: "../src/isr.c:board_hook" label: "../src/isr.c:93:5" }
+edge: { sourcename: "main" targetname: "../src/isr.c:isr_register" label: "../src/isr.c:94:5" }
+edge: { sourcename: "main" targetname: "../src/isr.c:start_scheduler" label: "../src/isr.c:96:5" }
+node: { title: "Reset_Handler" label: "Reset_Handler\n../src/isr.c:99:6\n8 bytes (static)" }
+edge: { sourcename: "Reset_Handler" targetname: "main" label: "../src/isr.c:102:11" }
+}

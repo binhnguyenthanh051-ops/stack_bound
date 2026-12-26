@@ -48,7 +48,7 @@ def test_html_is_one_self_contained_page(m):
 def test_html_shows_each_stack_its_margin_and_its_worst_path(m):
     # @test REQ-SB-311 : per stack a bar against configured with the margin line, the path, the assumptions
     page = report.html(m)
-    assert "1 of 2 stacks fail" in page
+    assert "1 of 3 stacks fail" in page                  # task_a, task_b, the main stack
     # task_a: 1024 B configured is the whole track, so the 80% rule line sits at 80% and the end at 100%
     a = page.split('id="task-task_a"')[1].split("</article>")[0]
     assert 'class="rule" style="left:80.00%"' in a and 'class="end" style="left:100.00%"' in a
@@ -70,13 +70,23 @@ def test_html_escapes_everything_it_shows(m):
 
 def test_every_format_says_what_is_not_analysed(m):
     # @test REQ-SB-311 : the page states what this version doesn't analyse
-    assert m["not_analysed"] and m["not_analysed"][0].startswith("main stack (MSP)")
-    assert "not analysed: main stack (MSP)" in report.text(m)
-    assert "Not analysed by this version" in report.html(m) and "1 of 2 stacks fail" in report.html(m)
+    assert m["not_analysed"] and "[[isr]]" in m["not_analysed"][0]     # runtime registrations: listed only
+    assert "not analysed: main stack: a handler registered at runtime" in report.text(m)
+    assert "Not analysed by this version" in report.html(m) and "1 of 3 stacks fail" in report.html(m)
     passing = copy.deepcopy(m)
-    for s in passing["stacks"]:
+    for s in passing["stacks"] + [passing["main_stack"]]:
         s["status"] = "ok"
-    assert "all 2 analysed stacks pass" in report.html(passing)
+    assert "all 3 analysed stacks pass" in report.html(passing)
+
+
+def test_html_shows_the_main_stack_its_reset_path_and_its_levels(m):
+    # @test REQ-SB-311 : the main stack has a row, its reset path and one line per interrupt level
+    page = report.html(m)
+    assert 'href="#main-stack"' in page
+    ms = page.split('id="main-stack"')[1].split("</article>")[0]
+    assert "<code>Reset_Handler</code>" in ms and "<code>clock_init</code>" in ms
+    assert ms.count('<tr class="level">') == len(m["main_stack"]["levels"])
+    assert "max(reset path + NMI/HardFault levels, chain)" in ms
 
 
 def test_an_unwritable_output_is_a_usage_error_before_any_analysis(tmp_path, capsys):

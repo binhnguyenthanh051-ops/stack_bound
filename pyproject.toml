@@ -34,8 +34,10 @@ gates = [
     # slice 1 (0.1.0): requirements implemented and tested in full
     "REQ-SB-001", "REQ-SB-002",
     "REQ-SB-011",                       # 0.1.2: the first real image (traveo Node A/B)
+    "REQ-SB-012",                       # edges of assembly and libraries (ADR-0001 addendum §11)
     "REQ-SB-151", "REQ-SB-152",
     "REQ-SB-202", "REQ-SB-207",
+    "REQ-SB-204", "REQ-SB-205", "REQ-SB-206",   # main stack (ADR-0001 addendum §10)
     "REQ-SB-301", "REQ-SB-302", "REQ-SB-304", "REQ-SB-305", "REQ-SB-308", "REQ-SB-309",
     "REQ-SB-311",                       # 0.2.0: HTML report
     "REQ-SB-402",

@@ -12,3 +12,10 @@ __attribute__((noinline)) int helper_b(int x)
 {
     return helper(x) + 1;
 }
+
+/* Overrides isr.c's weak board_hook. */
+void board_hook(void)
+{
+    volatile uint32_t regs[6];
+    for (uint32_t i = 0u; i < 6u; i++) { regs[i] = i; }
+}

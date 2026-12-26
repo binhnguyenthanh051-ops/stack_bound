@@ -65,8 +65,11 @@ void task_m(void *arg)                      /* calls assembly with no compiler f
 typedef void (*task_fn)(void *);
 const task_fn g_tasks[] = { task_a, task_b, task_r, task_m };   /* keeps them linked */
 
-void Reset_Handler(void)
+/* Keeps unbound_target linked. Not an entry: the reset path is isr.c's Reset_Handler. */
+void keep_linked(void)
 {
+    extern int kept_fn(int x);              /* dropped.c: no .su, never on an analysed path */
+    g_sink = (uint32_t)kept_fn((int)g_sink);    /* before the loop: GCC sees task_a never return */
     for (;;) {
         for (uint32_t i = 0; i < 4u; i++) { g_tasks[i]((void *)0); }
         g_sink = (uint32_t)unbound_target((int)g_sink);

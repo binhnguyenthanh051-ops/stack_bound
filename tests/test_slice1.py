@@ -92,6 +92,28 @@ def write_project_static(text):                    # module-scope helper for fix
     return p
 
 
+def test_dwarf_of_a_removed_function_never_lands_on_a_live_one(image):
+    # @test REQ-SB-003 : functions keyed by address; a DWARF entry joins only a function of its own name
+    # dropped_fn (dropped.c) was removed by --gc-sections; its DWARF low_pc is 0, where tasks.c's
+    # helper really is (.text at 0, like Node B's CM7 ITCM)
+    [at0] = [f for f in image.functions.values() if f.addr == 0]
+    assert at0.name == "helper"
+    assert at0.unit == "tasks.c" and at0.decl[0] == "tasks.c"
+
+
+def test_a_call_to_an_overridden_weak_default_reaches_the_linked_function(image):
+    # @test REQ-SB-003 : GCC names a weak definition by its unit ("isr.c:board_hook"); when the linker
+    # kept another unit's strong one, the call goes to that one (Node B: cy_toolchain_init)
+    w = gcc.load_dir(OUT)
+    proj = project.load(write_project_static(BASE))
+    analyze.attach_frames(image, w, proj)
+    g = analyze.build_graph(image, w, proj)
+    [main_fn] = image.by_name("main")
+    [hook] = image.by_name("board_hook")
+    assert hook.unit == "util.c" and hook.frame == 24
+    assert (hook.addr, "call") in g.calls[main_fn.addr]
+
+
 def test_address_taken_comes_from_the_binary(image):
     names = {image.functions[a].name for a in image.address_taken}
     assert "crypto_mac" in names                    # stored in g_oracle (.rodata)
@@ -189,7 +211,8 @@ def test_compiler_entries_for_functions_the_linker_removed_are_counted_not_error
     rc = main([str(OUT / "corpus.elf"), "--su", str(su), "--project", str(write_project(tmp_path, BASE))])
     out = capsys.readouterr().out
     assert rc == 1                                   # the same result as without the extra files
-    assert "1 compiler frame entries name functions not in the image (removed by the linker), ignored" in out
+    # 2 = gone_fn + the corpus's own: isr.c's weak board_hook, overridden by util.c's
+    assert "2 compiler frame entries name functions not in the image (removed by the linker), ignored" in out
 
 
 def test_a_compiler_entry_matching_two_functions_is_still_an_error(tmp_path, capsys):

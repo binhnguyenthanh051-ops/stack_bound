@@ -8,3 +8,18 @@ source = "ARMv7-M Architecture Reference Manual B1.5.7 (exception entry, STKALIG
 switch_fpu = 208      # 104 HW extended frame + 4 alignment + 64 (s16-s31) + 36 (r4-r11, lr)
 switch_basic = 72     # 32 HW basic frame + 4 alignment + 36 (r4-r11, lr)
 stack_alignment = 8
+
+[main_stack]
+source = "ARMv7-M ARM B1.5.2-B1.5.7 (vector table, fixed priorities, exception frame) + CMSIS GCC startup/linker-script names + FreeRTOS port.c (interrupts masked from the first API call until the first task starts)"
+# The main stack's region and the vector table, by the CMSIS GCC linker-script names.
+stack_top = "__StackTop"
+stack_limit = "__StackLimit"
+vectors = "__Vectors"
+vectors_end = "__Vectors_End"
+# Pushed on the main stack once per nesting level: 104 B extended (FPU) frame + 4 B alignment.
+# The basic frame (32 B) is smaller; an FPU core can't rule the extended one out per handler.
+exception_frame = 108
+# Vector index -> priority the architecture fixes: NMI (2) = -2, HardFault (3) = -1.
+fixed_priority = { 2 = -2, 3 = -1 }
+# FreeRTOS on Cortex-M: separate main stack, interrupts masked until the scheduler starts.
+interrupt_model = "masked_until_scheduler"

@@ -9,7 +9,7 @@ import html as _html
 import json as _json
 
 from stack_bound import __version__
-from stack_bound.analyze import StackResult
+from stack_bound.analyze import Analysis, Step
 from stack_bound.elfread import Image
 from stack_bound.project import Project
 
@@ -17,27 +17,38 @@ SCHEMA = "stack_bound.report/1"
 WORD = 4                                        # bytes per stack word in the "w" column
 # What this version can't check yet: stated in every report, so "all stacks pass" never
 # reads as covering it.
-NOT_ANALYSED = ["main stack (MSP): the interrupt chain and the code before the scheduler starts "
-                "(REQ-SB-204..206, not implemented yet)"]
+NOT_ANALYSED = ["main stack: a handler registered at runtime counts only if it is listed as [[isr]]; "
+                "finding registrations by value tracking (ADR-0001 D7) is not implemented yet"]
 
 
-def model(image: Image, project: Project, results: list[StackResult]) -> dict:
+def _path(steps: list[Step]) -> list[dict]:
+    out = []
+    for i, s in enumerate(steps):
+        edge = "entry" if i == 0 else ("listed" if s.via.startswith("listed") else "call")
+        out.append({"function": s.fn.name, "frame": s.fn.frame, "frame_source": s.fn.frame_source,
+                    "edge": edge, "reason": s.via if edge == "listed" else None})
+    return out
+
+
+def model(image: Image, project: Project, analysis: Analysis) -> dict:
     """The report as plain data: every number and string any rendering shows."""
     # @impl REQ-SB-304 : per stack: required, configured, margin, recommended, status, worst path
     # @impl REQ-SB-309 : records the ELF SHA-256, tool version and profile name/version
     # (part of REQ-SB-306: text and JSON with a versioned schema; SARIF comes later)
     p = project.profile
     stacks = []
-    for r in results:
-        path = []
-        for i, s in enumerate(r.path):
-            edge = "entry" if i == 0 else ("listed" if s.via.startswith("listed") else "call")
-            path.append({"function": s.fn.name, "frame": s.fn.frame, "frame_source": s.fn.frame_source,
-                         "edge": edge, "reason": s.via if edge == "listed" else None})
+    for r in analysis.tasks:
         stacks.append({"kind": "task", "entry": r.entry, "required": r.required, "path_bytes": r.path_bytes,
-                       "switch_bytes": r.switch_bytes, "configured": r.configured,
+                       "switch_bytes": r.switch_bytes, "chain_bytes": r.chain_bytes, "configured": r.configured,
                        "configured_from": r.configured_from, "used": r.used, "recommended": r.recommended,
-                       "recommended_words": r.recommended // WORD, "status": r.status, "path": path})
+                       "recommended_words": r.recommended // WORD, "status": r.status, "path": _path(r.path)})
+    ms = analysis.main
+    main = {"model": ms.model, "required": ms.required, "reset_bytes": ms.reset_bytes,
+            "chain_bytes": ms.chain_bytes, "frame": ms.frame, "configured": ms.configured,
+            "configured_from": ms.configured_from, "used": ms.used, "recommended": ms.recommended,
+            "recommended_words": ms.recommended // WORD, "status": ms.status, "reset_path": _path(ms.reset_path),
+            "levels": [{"priority": lv.priority, "handler": lv.handler, "depth": lv.depth,
+                        "members": lv.members, "path": _path(lv.path)} for lv in ms.levels]}
     # @impl REQ-SB-305 : every assumption the result depends on is listed
     a = [{"kind": "indirect", "layer": "project",
           "text": f"indirect {i.function} -> {', '.join(i.targets)}: {i.reason}"} for i in project.indirect]
@@ -47,6 +58,17 @@ def model(image: Image, project: Project, results: list[StackResult]) -> dict:
               "text": f"switch frame {p.switch_fpu} B (FPU) / {p.switch_basic} B [profile {p.name}]: {p.source}"})
     a.append({"kind": "profile", "layer": f"profile {p.name}",
               "text": f"stack alignment {p.stack_alignment} B [profile {p.name}]"})
+    a += [{"kind": "isr", "layer": "project",
+           "text": (f"isr {i.handler} never enabled, not in the chain: {i.reason}" if not i.enabled else
+                    f"isr {i.handler} at priority {'unknown (own level)' if i.priority is None else i.priority}: "
+                    f"{i.reason}")} for i in project.isr]
+    a += [{"kind": "vector", "layer": "project",
+           "text": f"vector {v.index} outside the image: {v.bytes} B deep: {v.reason}"}
+          for v in project.vectors.values()]
+    a.append({"kind": "profile", "layer": f"profile {p.name}",
+              "text": f"main stack {p.stack_top} - {p.stack_limit}, vectors {p.vectors}..{p.vectors_end}, "
+                      f"exception frame {p.exception_frame} B per level, interrupt model {p.interrupt_model} "
+                      f"[profile {p.name}]: {p.main_stack_source}"})
     a.append({"kind": "margin", "layer": project.margin_layer,
               "text": f"margin rule {project.margin_rule:.2f} [{project.margin_layer}]"})
     if image.not_linked:
@@ -56,11 +78,11 @@ def model(image: Image, project: Project, results: list[StackResult]) -> dict:
                           f"image (removed by the linker), ignored"})
     return {"schema": SCHEMA,
             "tool": {"name": "stack_bound", "version": __version__},
-            "result": "fail" if any(s["status"] == "FAIL" for s in stacks) else "pass",
+            "result": "fail" if any(s["status"] == "FAIL" for s in stacks + [main]) else "pass",
             "image": {"name": image.path.name, "sha256": image.sha256, "compiler": image.compiler},
             "profile": {"name": p.name, "version": p.version},
             "margin": {"rule": project.margin_rule, "layer": project.margin_layer},
-            "stacks": stacks, "assumptions": a, "not_analysed": list(NOT_ANALYSED)}
+            "stacks": stacks, "main_stack": main, "assumptions": a, "not_analysed": list(NOT_ANALYSED)}
 
 
 def error_model(elf_name: str, messages: list[str]) -> dict:
@@ -84,21 +106,39 @@ def text(m: dict) -> str:
     ]
     w = max([18] + [len(s["kind"]) + len(s["entry"]) + 3 for s in m["stacks"]])   # name column
     lines.append(f"{'STACK':<{w}}{'REQUIRED':>10}{'CONFIGURED':>12}{'USED':>7}{'RECOMMENDED':>18}  STATUS")
-    for s in m["stacks"]:
+    ms = m["main_stack"]
+    for name, s in [(s["kind"] + " " + s["entry"], s) for s in m["stacks"]] + [("main stack", ms)]:
         rec = f"{s['recommended']} B ({s['recommended_words']} w)"
-        lines.append(f"{(s['kind'] + ' ' + s['entry']):<{w}}{s['required']:>8} B{s['configured']:>10} B"
+        lines.append(f"{name:<{w}}{s['required']:>8} B{s['configured']:>10} B"
                      f"{s['used']:>7.0%}{rec:>18}  {s['status']}")
     lines += [f"not analysed: {x}" for x in m["not_analysed"]]
     for s in m["stacks"]:
+        chain = f" + {s['chain_bytes']} B interrupt chain" if s["chain_bytes"] else ""
         lines += ["", f"worst path, {s['kind']} {s['entry']} ({s['path_bytes']} B + {s['switch_bytes']} B "
-                      f"switch frame, stack from {s['configured_from']}):"]
-        for st in s["path"]:
-            arrow = {"entry": "   ", "call": " -> ", "listed": " ~> "}[st["edge"]]
-            note = f"   [{st['reason']}]" if st["edge"] == "listed" else ""
-            lines.append(f"  {arrow}{st['function']} {st['frame']} B{note}")
+                      f"switch frame{chain}, stack from {s['configured_from']}):"]
+        lines += _text_path(s["path"])
+    lines += ["", f"main stack: {ms['required']} B = {COMBINE[ms['model']]} (stack from {ms['configured_from']})",
+              f"  reset path ({ms['reset_bytes']} B):"]
+    lines += ["  " + x for x in _text_path(ms["reset_path"])]
+    lines.append(f"  interrupt chain ({ms['chain_bytes']} B = deepest handler per level "
+                 f"+ {ms['frame']} B exception frame per level, {len(ms['levels'])} levels):")
+    for lv in ms["levels"]:
+        prio = "priority ?" if lv["priority"] is None else f"priority {lv['priority']}"
+        others = [x for x in lv["members"] if x != lv["handler"]]
+        also = f"   (also: {', '.join(others)})" if others else ""
+        lines.append(f"    {prio:<12} {lv['handler']} {lv['depth']} B + {ms['frame']} B{also}")
     lines += ["", "  ->  direct call    ~>  function-pointer target (from the [[indirect]] list)", "",
               "assumptions:"] + [f"  - {a['text']}" for a in m["assumptions"]]
     return "\n".join(lines) + "\n"
+
+
+def _text_path(path: list[dict]) -> list[str]:
+    out = []
+    for st in path:
+        arrow = {"entry": "   ", "call": " -> ", "listed": " ~> "}[st["edge"]]
+        note = f"   [{st['reason']}]" if st["edge"] == "listed" else ""
+        out.append(f"  {arrow}{st['function']} {st['frame']} B{note}")
+    return out
 
 
 # ---------------------------------------------------------------- HTML
@@ -111,8 +151,9 @@ def html(m: dict) -> str:
         return _error_page(m)
     rule = m["margin"]["rule"]
     title = f"Stack report · {m['image']['name']}"
-    fails = sum(1 for s in m["stacks"] if s["status"] != "ok")
-    n = len(m["stacks"])
+    ms = m["main_stack"]
+    fails = sum(1 for s in m["stacks"] + [ms] if s["status"] != "ok")
+    n = len(m["stacks"]) + 1
     verdict = f"all {n} analysed stacks pass" if not fails else f"{fails} of {n} stacks fail"
     gaps = "".join(f"<li>{e(x)}</li>" for x in m["not_analysed"])
 
@@ -126,8 +167,16 @@ def html(m: dict) -> str:
             f'<td class="bar">{_bar(s, rule, scale)}</td>'
             f'<td class="num">{s["recommended"]} B <span class="dim">({s["recommended_words"]} w)</span></td>'
             f'<td>{_chip(s["status"])}</td></tr>')
+    bar = {**ms, "path_bytes": ms["required"], "switch_bytes": 0}
+    rows.append(
+        f'<tr><td class="name"><a href="#main-stack"><b>main stack</b></a></td>'
+        f'<td class="num">{ms["required"]} B</td><td class="num">{ms["configured"]} B</td>'
+        f'<td class="num">{ms["used"]:.0%}</td>'
+        f'<td class="bar">{_bar(bar, rule, max(ms["configured"], ms["required"]) or 1)}</td>'
+        f'<td class="num">{ms["recommended"]} B <span class="dim">({ms["recommended_words"]} w)</span></td>'
+        f'<td>{_chip(ms["status"])}</td></tr>')
 
-    sections = [_stack_section(s, rule) for s in m["stacks"]]
+    sections = [_stack_section(s, rule) for s in m["stacks"]] + [_main_section(ms, rule)]
     assumptions = "".join(f'<tr><td>{e(a["kind"])}</td><td>{e(a["text"])}</td><td class="dim">{e(a["layer"])}</td></tr>'
                           for a in m["assumptions"])
     return f"""<!doctype html>
@@ -251,6 +300,54 @@ def _stack_section(s: dict, rule: float) -> str:
 <div class="scroll"><table class="path"><thead><tr><th></th><th>Function</th><th class="num">Frame</th>
 <th class="num">Depth</th><th>Where the stack goes</th></tr></thead>
 <tbody>{''.join(lines)}</tbody></table></div>
+</article>
+"""
+
+
+COMBINE = {"masked_until_scheduler": "max(reset path + NMI/HardFault levels, chain): other interrupts are masked "
+                                     "until the scheduler starts",
+           "separate": "reset path + chain: interrupts can come before the scheduler",
+           "shared": "reset path only: interrupts run on the task's stack, so the chain is in every task"}
+
+
+def _main_section(ms: dict, rule: float) -> str:
+    """The main stack: the reset path as a waterfall, then one row per interrupt level."""
+    e = _html.escape
+    scale = max(ms["configured"], ms["required"]) or 1
+    lines, depth = [], 0
+    for st in ms["reset_path"]:
+        sym = {"entry": "", "call": "→", "listed": "⇒"}[st["edge"]]
+        lines.append(
+            f'<tr class="{e(st["edge"])}"><td class="edge">{sym}</td><td class="fn"><code>{e(st["function"])}</code></td>'
+            f'<td class="num">{st["frame"]} B</td><td class="num dim">{depth + st["frame"]} B</td>'
+            f'<td class="wf">{_wf(depth, st["frame"], ms, rule, scale, "path")}</td></tr>')
+        depth += st["frame"]
+    levels, depth = [], 0
+    for lv in ms["levels"]:
+        prio = "?" if lv["priority"] is None else str(lv["priority"])
+        others = ", ".join(x for x in lv["members"] if x != lv["handler"])
+        size = lv["depth"] + ms["frame"]
+        levels.append(
+            f'<tr class="level"><td class="num">{e(prio)}</td><td class="fn"><code>{e(lv["handler"])}</code>'
+            f'{f"<div class=reason>also at this level: {e(others)}</div>" if others else ""}</td>'
+            f'<td class="num">{lv["depth"]} B + {ms["frame"]} B</td><td class="num dim">{depth + size} B</td>'
+            f'<td class="wf">{_wf(depth, size, ms, rule, scale, "path")}</td></tr>')
+        depth += size
+    return f"""<article id="main-stack">
+<h3>main stack {_chip(ms['status'])}</h3>
+<p class="sub">{ms['required']} B required of {ms['configured']} B, {ms['used']:.0%} used:
+{e(COMBINE[ms['model']])}. Stack from {e(ms['configured_from'])}. Recommended:
+<b>{ms['recommended']} B ({ms['recommended_words']} words)</b>.</p>
+<p class="sub">Reset path: <b>{ms['reset_bytes']} B</b>.</p>
+<div class="scroll"><table class="path"><thead><tr><th></th><th>Function</th><th class="num">Frame</th>
+<th class="num">Depth</th><th>Where the stack goes</th></tr></thead>
+<tbody>{''.join(lines)}</tbody></table></div>
+<p class="sub">Interrupt chain: <b>{ms['chain_bytes']} B</b>, the deepest handler of each priority level plus
+a {ms['frame']} B exception frame per level, most urgent on top. "?" is a handler with no known priority: it
+nests on its own level.</p>
+<div class="scroll"><table class="path"><thead><tr><th class="num">Priority</th><th>Deepest handler</th>
+<th class="num">Handler + frame</th><th class="num">Depth</th><th>Where the stack goes</th></tr></thead>
+<tbody>{''.join(levels)}</tbody></table></div>
 </article>
 """
 

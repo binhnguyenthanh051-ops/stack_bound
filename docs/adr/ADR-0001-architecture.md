@@ -389,5 +389,92 @@ a bench PC and can be attached to a review record as is (REQ-SB-311).
 | Charts from a JS library (inline or CDN) | *Rejected:* a script in a report people archive; CDN needs a network |
 | **HTML + CSS from the JSON model, no script** | **Chosen:** offline, diffable via its JSON, nothing to trust |
 
+## 10. Addendum 2026-11-18: the main stack (proposed, for the owner's review)
+
+D9 says *what* the main stack holds. Building it (REQ-SB-204..206) needed five choices D9 left open.
+
+```mermaid
+flowchart LR
+  P["profile [main_stack]<br/>symbols · fixed priorities<br/>frame · interrupt model"] --> V["vector table<br/>word 0 = SP ✓ __StackTop<br/>word 1 = reset path<br/>words 2.. = handlers"]
+  I["project [[isr]]<br/>handler · priority · reason"] --> L
+  V --> L["levels<br/>known priority: deepest handler<br/>unknown: a level of its own"]
+  L --> C{"interrupt model"}
+  C -->|masked_until_scheduler| M["max(reset, chain)"]
+  C -->|separate| S["reset + chain"]
+  C -->|shared| T["chain added to every task"]
+  classDef key fill:#2b2320,stroke:#2b2320,color:#f6efe6
+  classDef hot fill:#b35a3a,stroke:#b35a3a,color:#ffffff
+  class V key
+  class C hot
+```
+
+**Figure 10.** Where each number comes from. Nothing about the main stack is typed in except the
+priorities and runtime registrations, and both carry a reason.
+
+**Table 14.** The choices.
+
+| # | Choice | Alternatives and why not |
+|---|---|---|
+| 1 | Size = `__StackTop − __StackLimit`, symbol names in the **profile** (CMSIS GCC names) | A size in the project file: a second copy of the linker script's number, and it goes stale |
+| 2 | **Vector word 0 must equal the stack-top symbol**, or it's an error | Trust the symbols alone: a renamed region would analyse the wrong stack without a word (rule 1) |
+| 3 | The reset path starts at **vector word 1**, not a name | `entry = "Reset_Handler"` in the project: one more thing to keep right by hand |
+| 4 | Runtime registrations and priorities are **listed** (`[[isr]]`, reason required), checked like `[[indirect]]`: the function exists and is address-taken | Value tracking of `Cy_SysInt_Init` (D7): the real answer, but not built yet. Priorities are runtime register writes that no ELF holds, so they stay annotations even after D7 |
+| 5 | NMI / HardFault priorities are **fixed by the profile** by vector index; a project can't change them | Let the project set them: it would only ever be a mistake |
+
+**Table 15.** Where the bound is knowingly pessimistic. Each one is safe, and the report states it.
+
+| Over-estimate | Size | Could be tightened by |
+|---|---|---|
+| The first interrupt taken from a task pushes its frame on the **task's** stack (PSP), not the MSP. The chain still counts one frame for it | 108 B | Counting `levels − 1` frames when the model is `masked_until_scheduler`. Not done: the reset path can also be interrupted in the `separate` model |
+| An unknown priority is its own level, so 9 handlers can nest 9 deep. The NVIC can't: TRAVEO T2G has 3 priority bits (8 levels) + NMI + HardFault | ≤ handlers − 10 levels | A profile `priority_levels` cap: chain = the deepest N levels. Worth it if Node A/B fail on frames alone |
+| The extended (FPU) frame on every level | 72 B per level vs basic | Per-handler FPU use: needs the binary witness |
+
+**Checked on both nodes (2026-11-18).** The FreeRTOS profile says `masked_until_scheduler`. That holds only if
+no code enables interrupts before `vTaskStartScheduler()`. In both images, `Reset_Handler` starts with
+`cpsid i`, and the only `cpsie i` is in `prvPortStartFirstTask`. Every other PRIMASK write restores a saved
+value. The tool can't prove this, so it is a profile fact the project relies on. A project-level override
+(stricter only: `separate`) is the obvious extension for a consumer that can't promise it.
+
+**Corrected the same day.** PRIMASK never masks NMI or HardFault (priority < 0). A fault during start-up
+stacks on the reset path, so the masked model is `max(reset path + the negative-priority levels, chain)`,
+not `max(reset path, chain)`. The corpus case with only those two levels showed 224 B where 360 B can happen.
+
+## 11. Addendum 2026-11-18: what the first two main stacks needed (proposed, for the owner's review)
+
+Run on Node A (CM4) and Node B (CM7), the main-stack slice stopped at nine things the corpus didn't
+have. Seven were silent-drop risks: the walk would have ended early, or a number would have come out
+smaller. The owner chose disassembly over hand-listed callees for the first one.
+
+**Table 16.** What the real images needed (REQ-SB-012 is new; the rest tighten 003 and 204–206).
+
+| Seen | Risk | Rule now | Req |
+|---|---|---|---|
+| Node A's `Reset_Handler` is assembly; newlib's `_start`, `__libc_init_array` and libgcc have no `.su`/`.ci` | the walk stops before `main()`, **silently** | every walked function is disassembled (capstone, Thumb-2); direct `bl`/`b` out of it are edges; `blx rN`/`bx rN`/other `pc` writes are sites | REQ-SB-012 |
+| A literal pool word `0xf800f000` decodes as `bl` | a made-up edge | only `$t` ranges (ARM mapping symbols) are decoded; no mapping symbols is an error | REQ-SB-012 |
+| newlib's `_start` has `st_size` 0 | nothing decoded, **silently** | a size-0 function runs to the next function or the end of its section | REQ-SB-012 |
+| Inline assembly in C (`Default_Fault_Handler`) and libcalls GCC emits itself (`__aeabi_uldivmod`) | `.ci` misses the call: a smaller number | edges are the **union** of both witnesses. Sites come from the compiler where it reports any, else from the binary | REQ-SB-012 |
+| `_start` = `_mainCRTStartup` (two names, one address) | "not a function in the ELF" | every `STT_FUNC` name is kept as an alias | REQ-SB-002 |
+| Node B's ITCM handler sits at **0**; 335 removed functions keep DWARF `low_pc` 0 | a dead function's declaration replaces a live one's | a DWARF entry joins only a function of its own name or alias | REQ-SB-003 |
+| `startup_cm7.c` defines `cy_toolchain_init` **weak**; GCC names it `startup_cm7.c:cy_toolchain_init` | "not a function in the ELF" | for a *callee* with no static of that name in its unit, the unique global is the callee (a live caller can't call a removed static) | REQ-SB-003 |
+| Node A's NMI vector is `0x0000000D` (boot ROM) | the ELF can't show its depth | `[[vector]] index, bytes, reason`: stated depth for a vector outside the image; an entry on a slot that holds a function is an error | REQ-SB-204 |
+| 7 of 8 NVIC mux handlers are never enabled | 7 extra levels ≈ 7 × (312 + 108) B | `[[isr]] enabled = false` with a reason: off the chain, listed in the report; not allowed for NMI/HardFault or for runtime registrations | REQ-SB-205 |
+
+**Table 17.** Alternatives for the first row.
+
+| Option | Verdict |
+|---|---|
+| **Disassemble, direct edges only, frames still annotated** | **Chosen:** small, decodes what is there, fails on what it can't read. The first piece of D2's binary witness |
+| `calls = [...]` in the `[frames]` annotation | *Rejected:* a hand-written list that goes stale without a word |
+| Start the reset path at `main()` | *Rejected:* leaves start-up and C-library init out of the bound |
+| The full binary witness now (SP tracking, REQ-SB-004) | *Deferred:* it also gives frames, so the `[frames]` annotations go away. Its own slice |
+
+A `b` out of a function counts as a call (sum), not as a tail call (max, REQ-SB-009). Without SP tracking the
+tool can't prove that the frame was popped first, so it takes the safe side.
+
+**Result (both app images, MTB GCC 14.2.1, `-Og`).** Node A: main stack 896 B of 4096 B (22 %), reset path
+296 B, five levels. Node B: 892 B of 4096 B (22 %), reset path 360 B. On both, the CAN handler at
+priority 5 (312 B) is the deepest level, and the exception frames are 540 B of the chain. The task bounds
+didn't change when every walked function was disassembled, so no libcall was missing on a task path.
+
 **Related:** [idea](../idea.md) · [How it reads Thumb-2](../how-it-reads-thumb2.md) ·
 [requirements](../requirements/stack_bound.md) · [style guide](../style-guide.md)

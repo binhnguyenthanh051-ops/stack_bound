@@ -25,6 +25,7 @@ Hundreds group the areas: `0xx` inputs and witnesses, `1xx` function pointers, `
 | REQ-SB-009 | A tail call shall contribute the larger of the caller's and callee's depth, not their sum | ADR-0001 D2 | `test_tail_call`, corpus |
 | REQ-SB-010 | Calls to noreturn functions (e.g. `__stack_chk_fail`) shall be counted with their frame | ADR-0001 D2 | `test_noreturn`, corpus |
 | REQ-SB-011 | Compiler-witness entries (frames and call-graph edges) for a function that is not in the linked image (removed by the linker) shall be ignored and counted in the report; an entry that matches more than one function shall be an analysis error | ADR-0001 D3 (addendum 2026-11-11) | `test_slice1` |
+| REQ-SB-012 | A function with no compiler data (assembly, libraries) shall get its direct calls and branches out of the function from its disassembly, decoding only the code regions its mapping symbols mark; an indirect branch there shall be a site (REQ-SB-101), and a function with no mapping symbols or an undecodable instruction shall be an analysis error | ADR-0001 D2 (addendum §11, proposed 2026-11-18) | `test_thumb` |
 | **Function pointers** ||||
 | REQ-SB-101 | Every indirect call site shall be identified by (function, instruction address), including indirect tail calls and writes to `pc` | ADR-0001 D5 | `test_sites`, corpus |
 | REQ-SB-102 | A site found by the binary witness and not reported by the compiler witness shall be an analysis error | ADR-0001 D5 | `test_sites` |

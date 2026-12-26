@@ -26,6 +26,7 @@ class Function:
     unit: str | None = None                       # basename of the compile unit it was emitted in
     frame: int | None = None                      # bytes, from a witness or an annotation
     frame_source: str = ""
+    aliases: list[str] = field(default_factory=list)  # other STT_FUNC names at this address
 
 
 @dataclass
@@ -38,12 +39,32 @@ class Image:
     address_taken: set[int] = field(default_factory=set)
     not_linked: list[str] = field(default_factory=list)              # compiler entries the linker removed
     not_linked_edges: int = 0                                         # call-graph edges out of them
+    symbols: dict[str, set[int]] = field(default_factory=dict)        # name -> values (any defined symbol)
+    loaded: list[tuple[int, bytes]] = field(default_factory=list)     # (address, contents) of loaded sections
+    mapping: list[tuple[int, str]] = field(default_factory=list)      # sorted ARM mapping symbols: (addr, "t"|"d"|"a")
+
+    def symbol(self, name: str) -> int:
+        """Value of a symbol defined once (linker symbols included), or an error naming it."""
+        values = self.symbols.get(name, set())
+        if len(values) == 1:
+            return next(iter(values))
+        if not values:
+            raise AnalysisError(f"symbol '{name}' not in the ELF")
+        raise AnalysisError(f"symbol '{name}' has {len(values)} values in the ELF")
+
+    def word(self, addr: int) -> int:
+        """The 32-bit little-endian word the image holds at addr, from its loaded sections."""
+        for start, raw in self.loaded:
+            if start <= addr and addr + 4 <= start + len(raw):
+                return struct.unpack_from("<I", raw, addr - start)[0]
+        raise AnalysisError(f"address 0x{addr:08x} is not in any loaded section of the ELF")
 
     def by_name(self, name: str) -> list[Function]:
-        return [f for f in self.functions.values() if f.name == name]
+        return [f for f in self.functions.values() if f.name == name or name in f.aliases]
 
     def by_decl(self, base: str, line: int, col: int, name: str) -> list[Function]:
-        return [f for f in self.functions.values() if f.decl == (base, line, col) and f.name == name]
+        return [f for f in self.functions.values()
+                if f.decl == (base, line, col) and (f.name == name or name in f.aliases)]
 
     def object_size(self, spec: str) -> int:
         """Size of a data object, by 'name' or, for a static that isn't unique, 'file.c:name'."""
@@ -85,15 +106,28 @@ def load(path: Path) -> Image:
                 continue
             if sym["st_shndx"] == "SHN_UNDEF" or not sym.name:
                 continue
+            if sym.name[:2] in ("$t", "$d", "$a") and sym.name[2:3] in ("", "."):
+                # ARM mapping symbols (AAELF32 5.5.5): where code ($t Thumb, $a Arm) and data ($d) start
+                image.mapping.append((sym["st_value"], sym.name[1]))
+                continue
+            if kind != "STT_SECTION":
+                image.symbols.setdefault(sym.name, set()).add(sym["st_value"])
             if kind == "STT_FUNC":
                 addr = sym["st_value"] & ~1
-                image.functions.setdefault(addr, Function(
-                    addr=addr, size=sym["st_size"], name=sym.name,
-                    is_global=sym["st_info"]["bind"] in ("STB_GLOBAL", "STB_WEAK")))
+                fn = image.functions.get(addr)
+                if fn is None:
+                    image.functions[addr] = Function(
+                        addr=addr, size=sym["st_size"], name=sym.name,
+                        is_global=sym["st_info"]["bind"] in ("STB_GLOBAL", "STB_WEAK"))
+                elif sym.name != fn.name and sym.name not in fn.aliases:
+                    fn.aliases.append(sym.name)     # e.g. newlib's _start = _mainCRTStartup
             elif kind == "STT_OBJECT":
                 local = sym["st_info"]["bind"] == "STB_LOCAL"
                 image.objects.setdefault(sym.name, []).append((file if local else None, sym["st_size"]))
         _attach_decls(elf, image)
+        image.mapping.sort()
+        image.loaded = [(sec["sh_addr"], sec.data()) for sec in elf.iter_sections()
+                        if sec["sh_type"] == "SHT_PROGBITS" and sec["sh_flags"] & 0x2]     # SHF_ALLOC
         image.address_taken = _address_taken(elf, image)
     return image
 
@@ -121,6 +155,12 @@ def _attach_decls(elf: ELFFile, image: Image) -> None:
             fn = image.functions.get(addr)
             if fn is None:
                 continue
+            name = _die_name(die)
+            if name is not None and name != fn.name and name not in fn.aliases:
+                # A function --gc-sections removed keeps its DWARF with low_pc 0 (Node B: 335 of them);
+                # where a live function sits at 0 (CM7 ITCM) it must not take that function's place.
+                # (part of REQ-SB-003: a DWARF entry joins only the function of its own name)
+                continue
             fn.unit = unit                  # a header's static inline is emitted in its includer's unit
             if "DW_AT_decl_line" not in die.attributes:
                 continue
@@ -128,6 +168,19 @@ def _attach_decls(elf: ELFFile, image: Image) -> None:
             fname = files.get(fidx.value, "") if fidx is not None else ""
             col = die.attributes["DW_AT_decl_column"].value if "DW_AT_decl_column" in die.attributes else 0
             fn.decl = (path_base(fname), die.attributes["DW_AT_decl_line"].value, col)
+
+
+def _die_name(die) -> str | None:
+    """A subprogram's name, following DW_AT_abstract_origin / DW_AT_specification (out-of-line copies)."""
+    for _ in range(4):
+        if "DW_AT_name" in die.attributes:
+            v = die.attributes["DW_AT_name"].value
+            return v.decode() if isinstance(v, bytes) else str(v)
+        ref = next((a for a in ("DW_AT_abstract_origin", "DW_AT_specification") if a in die.attributes), None)
+        if ref is None:
+            return None
+        die = die.get_DIE_from_attribute(ref)
+    return None
 
 
 def _file_table(lineprog) -> dict[int, str]:

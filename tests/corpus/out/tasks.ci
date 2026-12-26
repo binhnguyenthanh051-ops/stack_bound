@@ -16,6 +16,8 @@ node: { title: "helper_b" label: "helper_b\n../src/tasks.c:11:12" shape : ellips
 edge: { sourcename: "task_a" targetname: "helper_b" label: "../src/tasks.c:41:88" }
 node: { title: "task_b" label: "task_b\n../src/tasks.c:45:6\n8 bytes (static)" }
 edge: { sourcename: "task_b" targetname: "verify" label: "../src/tasks.c:49:28" }
-node: { title: "Reset_Handler" label: "Reset_Handler\n../src/tasks.c:68:6\n8 bytes (static)" }
-edge: { sourcename: "Reset_Handler" targetname: "task_a" label: "../src/tasks.c:71:45" }
+node: { title: "keep_linked" label: "keep_linked\n../src/tasks.c:69:6\n8 bytes (static)" }
+node: { title: "kept_fn" label: "kept_fn\n../src/tasks.c:71:16" shape : ellipse }
+edge: { sourcename: "keep_linked" targetname: "kept_fn" label: "../src/tasks.c:72:24" }
+edge: { sourcename: "keep_linked" targetname: "task_a" label: "../src/tasks.c:74:45" }
 }
